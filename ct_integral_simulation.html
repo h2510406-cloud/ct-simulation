@@ -1,0 +1,208 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>정적분을 활용한 CT 시뮬레이션</title>
+<style>
+  * { box-sizing: border-box; }
+  body { margin:0; font-family:system-ui,-apple-system,"Noto Sans KR",sans-serif; background:#f3f6fb; color:#172033; }
+  header { background:#14243b; color:white; padding:22px 24px; }
+  header h1 { margin:0 0 6px; font-size:23px; }
+  header p { margin:0; color:#cbd5e1; font-size:14px; }
+  main { max-width:1100px; margin:22px auto; padding:0 16px 32px; }
+  .grid { display:grid; grid-template-columns:1fr 1fr; gap:16px; }
+  .panel { background:white; border:1px solid #dce3ed; border-radius:14px; padding:16px; box-shadow:0 3px 12px #15243b0a; }
+  h2 { margin:0 0 12px; font-size:17px; }
+  canvas { display:block; width:100%; max-width:470px; margin:auto; background:#101a2b; border-radius:10px; }
+  .controls { display:grid; grid-template-columns:1fr 1fr; gap:12px; }
+  label { display:block; font-size:13px; color:#475569; margin-bottom:6px; }
+  input[type=range] { width:100%; }
+  button { border:0; border-radius:9px; padding:10px 14px; cursor:pointer; font-weight:650; background:#2459a6; color:white; }
+  button.secondary { background:#e8eef7; color:#23344d; }
+  .buttons { display:flex; flex-wrap:wrap; gap:8px; margin-top:12px; }
+  .metric { background:#f1f5fb; border-radius:10px; padding:12px; margin-top:10px; }
+  .metric strong { font-size:22px; display:block; margin-top:4px; }
+  .formula { font-family:Georgia,serif; font-size:19px; background:#f8fafc; padding:12px; border-radius:9px; text-align:center; }
+  .note { color:#64748b; font-size:12px; line-height:1.55; }
+  .wide { margin-top:16px; }
+  @media(max-width:760px){ .grid{grid-template-columns:1fr;} .controls{grid-template-columns:1fr;} }
+</style>
+</head>
+<body>
+<header>
+  <h1>정적분을 활용한 CT 시뮬레이션</h1>
+  <p>X선의 누적 흡수량을 계산하고 여러 방향의 측정값으로 단면을 재구성하는 교육용 모델</p>
+</header>
+<main>
+  <div class="grid">
+    <section class="panel">
+      <h2>1. 가상 인체 단면과 X선</h2>
+      <canvas id="body" width="470" height="390"></canvas>
+      <div class="controls" style="margin-top:12px">
+        <div>
+          <label for="angle">X선 조사 방향: <b id="angleText">0°</b></label>
+          <input id="angle" type="range" min="0" max="179" value="0">
+        </div>
+        <div>
+          <label for="ray">X선 경로 위치: <b id="rayText">중앙</b></label>
+          <input id="ray" type="range" min="-70" max="70" value="0">
+        </div>
+      </div>
+      <div class="buttons">
+        <button id="rotate">방향 회전</button>
+        <button id="scan" class="secondary">전체 방향 측정</button>
+        <button id="reset" class="secondary">초기화</button>
+      </div>
+    </section>
+    <section class="panel">
+      <h2>2. X선 흡수량과 정적분</h2>
+      <canvas id="graph" width="470" height="250"></canvas>
+      <div class="formula">A = ∫<sub>경로</sub> μ(x) dx</div>
+      <div class="metric">
+        누적 흡수량 (수치적분 근삿값)
+        <strong id="integral">0.000</strong>
+      </div>
+      <p class="note">μ는 X선이 지나가는 위치에서의 가상 흡수 계수야. 화면의 그래프 아래 넓이를 작은 구간으로 나누어 더해 적분값을 근사해.</p>
+    </section>
+  </div>
+
+  <section class="panel wide">
+    <h2>3. 여러 방향의 측정값으로 만든 단면 영상</h2>
+    <canvas id="recon" width="470" height="390"></canvas>
+    <div class="metric">
+      측정 진행 상황 <strong id="progress">0 / 180 방향</strong>
+    </div>
+    <p class="note">이 결과는 여러 방향의 투영 데이터를 이용한 단순 교육용 역투영 근사 영상이야. 실제 CT는 보정 필터와 정교한 재구성 알고리즘을 사용하므로 임상 영상과는 다르다.</p>
+  </section>
+  <section class="panel wide">
+    <h2>4. 수학Ⅱ와 연결하기</h2>
+    <p>정적분은 위치에 따라 달라지는 흡수 계수 μ를 X선 경로 전체에 걸쳐 누적하는 계산이야.</p>
+    <p class="formula">A ≈ Σ μ(xᵢ) Δx</p>
+    <p class="note">컴퓨터는 연속적인 적분을 작은 구간의 합으로 근사할 수 있어. 이 시뮬레이션에서는 각 경로를 일정한 간격으로 나누어 흡수량을 계산해.</p>
+  </section>
+</main>
+<script>
+const bodyCanvas=document.getElementById('body'), bctx=bodyCanvas.getContext('2d');
+const graphCanvas=document.getElementById('graph'), gctx=graphCanvas.getContext('2d');
+const reconCanvas=document.getElementById('recon'), rctx=reconCanvas.getContext('2d');
+const angleInput=document.getElementById('angle'), rayInput=document.getElementById('ray');
+const N=100, R=1;
+let scans=[], currentAngle=0;
+const tissues=[
+  {x:-.28,y:-.10,rx:.18,ry:.27,mu:1.15,name:'뼈'},
+  {x:.28,y:.16,rx:.24,ry:.18,mu:.8,name:'장기'},
+  {x:.04,y:-.02,rx:.11,ry:.12,mu:.55,name:'장기'}
+];
+function insideEllipse(x,y,e){return ((x-e.x)/e.rx)**2+((y-e.y)/e.ry)**2<=1;}
+function muAt(x,y){
+  if(x*x+y*y>1)return 0;
+  let m=.22;
+  for(const e of tissues) if(insideEllipse(x,y,e))m=e.mu;
+  return m;
+}
+function lineIntegral(theta,s){
+  const dx=Math.cos(theta),dy=Math.sin(theta), nx=-dy,ny=dx;
+  let sum=0, samples=[];
+  const steps=400, dt=2/steps;
+  for(let i=0;i<=steps;i++){
+    const t=-1+i*dt, x=s*nx+t*dx,y=s*ny+t*dy;
+    const val=muAt(x,y);
+    samples.push({t,val});
+    if(i>0)sum+=(samples[i-1].val+val)*.5*dt;
+  }
+  return {sum,samples};
+}
+function drawBody(){
+  const w=bodyCanvas.width,h=bodyCanvas.height,cx=w/2,cy=h/2,scale=150;
+  bctx.clearRect(0,0,w,h);
+  bctx.fillStyle='#101a2b';bctx.fillRect(0,0,w,h);
+  bctx.save();bctx.translate(cx,cy);
+  bctx.fillStyle='#d5b99b';bctx.beginPath();bctx.arc(0,0,scale,0,Math.PI*2);bctx.fill();
+  bctx.strokeStyle='#fff';bctx.lineWidth=3;bctx.stroke();
+  for(const e of tissues){
+    bctx.beginPath();bctx.ellipse(e.x*scale,e.y*scale,e.rx*scale,e.ry*scale,0,0,Math.PI*2);
+    bctx.fillStyle=e.mu>1?'#f7f7f7':'#8b9db7';bctx.fill();
+    bctx.strokeStyle='#27364d';bctx.lineWidth=2;bctx.stroke();
+  }
+  const a=Number(angleInput.value)*Math.PI/180,s=Number(rayInput.value)/100;
+  const dx=Math.cos(a),dy=Math.sin(a),nx=-dy,ny=dx;
+  const offset=s*scale;
+  bctx.strokeStyle='#ffcc4d';bctx.lineWidth=2.5;
+  bctx.beginPath();
+  const half=Math.sqrt(Math.max(0,scale*scale-offset*offset));
+  bctx.moveTo(offset*nx-half*dx,offset*ny-half*dy);
+  bctx.lineTo(offset*nx+half*dx,offset*ny+half*dy);bctx.stroke();
+  bctx.restore();
+  bctx.fillStyle='white';bctx.font='13px sans-serif';bctx.fillText('노란 선: X선 경로',14,22);
+}
+function drawGraph(){
+  const a=Number(angleInput.value)*Math.PI/180,s=Number(rayInput.value)/100;
+  const result=lineIntegral(a,s), W=graphCanvas.width,H=graphCanvas.height;
+  gctx.clearRect(0,0,W,H);gctx.fillStyle='#101a2b';gctx.fillRect(0,0,W,H);
+  const left=38,right=W-15,top=18,bottom=H-35;
+  gctx.strokeStyle='#8290a5';gctx.lineWidth=1;gctx.beginPath();gctx.moveTo(left,top);gctx.lineTo(left,bottom);gctx.lineTo(right,bottom);gctx.stroke();
+  const maxY=1.35;
+  gctx.beginPath();
+  result.samples.forEach((p,i)=>{
+    const x=left+(p.t+1)/2*(right-left),y=bottom-p.val/maxY*(bottom-top);
+    if(i===0)gctx.moveTo(x,y);else gctx.lineTo(x,y);
+  });
+  gctx.strokeStyle='#7dd3fc';gctx.lineWidth=2;gctx.stroke();
+  gctx.lineTo(right,bottom);gctx.lineTo(left,bottom);gctx.closePath();
+  gctx.fillStyle='rgba(56,189,248,.22)';gctx.fill();
+  gctx.fillStyle='white';gctx.font='12px sans-serif';gctx.fillText('흡수 계수 μ',8,14);gctx.fillText('X선 경로 위치',W/2-35,H-8);
+  document.getElementById('integral').textContent=result.sum.toFixed(3);
+}
+function renderRecon(){
+  const w=reconCanvas.width,h=reconCanvas.height,cx=w/2,cy=h/2,scale=150;
+  const img=rctx.createImageData(w,h);
+  const data=img.data;
+  // Simple unfiltered back-projection for demonstration.
+  const total=Math.max(1,scans.length);
+  for(let py=0;py<h;py++)for(let px=0;px<w;px++){
+    const x=(px-cx)/scale,y=(py-cy)/scale,idx=(py*w+px)*4;
+    let value=0;
+    if(x*x+y*y<=1 && scans.length){
+      for(const sc of scans){
+        const nx=-Math.sin(sc.a),ny=Math.cos(sc.a);
+        const s=x*nx+y*ny;
+        const k=Math.round((s+0.70)/1.40*(sc.values.length-1));
+        if(k>=0&&k<sc.values.length)value+=sc.values[k];
+      }
+      value/=total;
+      value=Math.max(0,Math.min(255,255-value*75));
+    } else value=16;
+    data[idx]=value;data[idx+1]=value;data[idx+2]=value;data[idx+3]=255;
+  }
+  rctx.putImageData(img,0,0);
+  rctx.strokeStyle='#64748b';rctx.lineWidth=2;rctx.beginPath();rctx.arc(cx,cy,scale,0,Math.PI*2);rctx.stroke();
+  document.getElementById('progress').textContent=`${scans.length} / 180 방향`;
+}
+function update(){currentAngle=Number(angleInput.value);document.getElementById('angleText').textContent=currentAngle+'°';document.getElementById('rayText').textContent=Number(rayInput.value)===0?'중앙':rayInput.value;drawBody();drawGraph();}
+function fullScan(){
+  scans=[];
+  const directions=180, offsets=61;
+  for(let j=0;j<directions;j++){
+    const a=j*Math.PI/directions,values=[];
+    for(let k=0;k<offsets;k++){
+      const s=-.70+k/ (offsets-1)*1.40;
+      values.push(lineIntegral(a,s).sum);
+    }
+    scans.push({a,values});
+  }
+  renderRecon();
+}
+angleInput.addEventListener('input',update);
+rayInput.addEventListener('input',update);
+document.getElementById('rotate').addEventListener('click',()=>{
+  angleInput.value=(Number(angleInput.value)+15)%180;update();
+});
+document.getElementById('scan').addEventListener('click',fullScan);
+document.getElementById('reset').addEventListener('click',()=>{
+  angleInput.value=0;rayInput.value=0;scans=[];update();renderRecon();
+});
+update();renderRecon();
+</script>
+</body>
+</html>
